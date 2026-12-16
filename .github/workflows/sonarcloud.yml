@@ -1,3 +1,5 @@
+name: SonarCloud
+
 on:
   push:
     branches:
@@ -7,21 +9,37 @@ on:
     branches:
     - main
 
+# id-token: write lets the job ask GitHub for an OIDC identity token, which
+# SonarSource/sonarqube-auth-action exchanges for a short-lived Sonar token.
+# That is what replaces the SONAR_TOKEN repository secret; do not add it back.
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
 
   sonarcloud:
     name: SonarCloud
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Secretless analysis cannot run on pull requests opened from a fork: GitHub
+    # never grants those runs the id-token: write permission. Skip them instead of
+    # failing the job.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     env:
       NCBI_API_KEY: ${{ secrets.NCBI_API_KEY }}
       CERIT_API_KEY: ${{ secrets.CERIT_API_KEY }}
       CI: True
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: 3.12
       - name: Set up uv
@@ -35,12 +53,21 @@ jobs:
         run: |
           uv lock
           uv sync --frozen --extra dev
+      # Same selection as build.yml: the LLM-backed tests stay out of the analysis
+      # so that the coverage run is fast and reproducible.
       - name: Run unit tests with coverage
-        run: uv run python -m pytest --cov --cov-report term --cov-report xml --junitxml=xunit-result.xml tests/
+        run: uv run python -m pytest -m "not openai" --cov --cov-report term --cov-report xml --junitxml=xunit-result.xml tests/
       - name: Correct coverage paths
         run: sed -i "s+$PWD/++g" coverage.xml
+      # The ephemeral token is valid for 30 minutes, so keep this step right before the scan.
+      # With export-env: false only the scan step below can read it.
+      - name: SonarQube Cloud authentication
+        id: auth
+        uses: SonarSource/sonarqube-auth-action@v1.2.0
+        with:
+          export-env: false
       - name: SonarCloud Scan
-        uses: SonarSource/sonarcloud-github-action@master
+        uses: SonarSource/sonarqube-scan-action@v8.5.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}

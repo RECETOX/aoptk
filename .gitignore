@@ -30,6 +30,7 @@ htmlcov/
 .coverage
 .coverage.*
 coverage.xml
+xunit-result.xml
 .cache
 .pytest_cache
 .tox/
